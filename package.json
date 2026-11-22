@@ -1,0 +1,30 @@
+{
+  "name": "@bf16-ai/setup",
+  "version": "1.0.0",
+  "description": "Zero-dependency CLI to configure Claude Code, Codex CLI, OpenCode, Goose, Zed, Qwen Code, and OpenClaw for bf16.ai 1M-context uncensored LLM APIs",
+  "type": "module",
+  "bin": {
+    "bf16-setup": "./bin/bf16-setup.mjs"
+  },
+  "keywords": [
+    "bf16",
+    "llm",
+    "claude-code",
+    "opencode",
+    "codex",
+    "goose",
+    "openclaw",
+    "deepseek",
+    "kimi",
+    "uncensored-llm"
+  ],
+  "homepage": "https://bf16.ai/docs/clients",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BF16-AI/bf16-setup.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
