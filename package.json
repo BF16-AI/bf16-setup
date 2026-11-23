@@ -1,5 +1,5 @@
 {
-  "name": "@bf16-ai/setup",
+  "name": "bf16-setup",
   "version": "1.0.0",
   "description": "Zero-dependency CLI to configure Claude Code, Codex CLI, OpenCode, Goose, Zed, Qwen Code, and OpenClaw for bf16.ai 1M-context uncensored LLM APIs",
   "type": "module",
