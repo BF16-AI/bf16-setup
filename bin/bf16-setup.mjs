@@ -1,12 +1,17 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const API_ORIGIN = (
   process.env.BF16_API_ORIGIN || 'https://api.bf16.ai'
 ).replace(/\/+$/, '');
 const OPENAI_BASE = `${API_ORIGIN}/v1`;
+const MANIFEST_URL = `${OPENAI_BASE}/cli-manifest.json`;
 const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-uncensored';
+const DEFAULT_CLIENT_COUNT = 48;
+const MANIFEST_TTL_MS = 5 * 60 * 1000;
 
-const FALLBACK_MODELS = [
+export const FALLBACK_MODELS = [
   {
     id: 'deepseek/deepseek-v4.1-flash-uncensored',
     name: 'DeepSeek V4.1 Flash 1214 (Uncensored)',
@@ -72,19 +77,45 @@ const FALLBACK_MODELS = [
   },
 ];
 
-async function fetchCatalog(apiKey = null) {
+let cachedManifest = null;
+let cachedManifestAt = 0;
+
+export function clearCliManifestCache() {
+  cachedManifest = null;
+  cachedManifestAt = 0;
+}
+
+export async function fetchCliManifest({
+  timeoutMs = 3000,
+  forceRefresh = false,
+  url = MANIFEST_URL,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedManifest && now - cachedManifestAt < MANIFEST_TTL_MS) {
+    return cachedManifest;
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 3000));
   try {
-    const headers = { Accept: 'application/json' };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const res = await fetch(`${OPENAI_BASE}/models`, {
-      headers,
+    const res = await fetchImpl(url, {
+      headers: { Accept: 'application/json' },
       signal: controller.signal,
     });
     if (!res.ok) return null;
-    const data = await res.json();
-    return Array.isArray(data?.data) && data.data.length > 0 ? data.data : null;
+    const json = await res.json();
+    if (
+      !json ||
+      typeof json !== 'object' ||
+      typeof json.schema_version !== 'number' ||
+      !Array.isArray(json.models) ||
+      json.models.length === 0
+    ) {
+      return null;
+    }
+    cachedManifest = json;
+    cachedManifestAt = Date.now();
+    return json;
   } catch {
     return null;
   } finally {
@@ -92,8 +123,63 @@ async function fetchCatalog(apiKey = null) {
   }
 }
 
-function buildOpenCodeSnippet(models) {
-  const concrete = models.filter((m) => !String(m.id).startsWith('bf16/auto'));
+export function normalizeManifestModels(manifest) {
+  if (!manifest || !Array.isArray(manifest.models)) return [];
+  return manifest.models.map((m) => ({
+    id: m.id,
+    name: m.name || m.id,
+    is_router: Boolean(m.is_router),
+    context_length: m.context_window || 1048576,
+    max_output_tokens: m.max_output_tokens || 131072,
+    supports_vision: Boolean(m.capabilities?.vision),
+    supports_reasoning: Boolean(m.capabilities?.reasoning ?? true),
+    supports_tools: Boolean(m.capabilities?.tool_calling ?? true),
+  }));
+}
+
+export async function fetchCatalog(
+  apiKey = null,
+  { fetchImpl = globalThis.fetch, manifestUrl = MANIFEST_URL } = {}
+) {
+  const manifest = await fetchCliManifest({
+    timeoutMs: 3000,
+    url: manifestUrl,
+    fetchImpl,
+  });
+  if (manifest) {
+    const models = normalizeManifestModels(manifest);
+    if (models.length > 0) {
+      return { models, manifest };
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const headers = { Accept: 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const res = await fetchImpl(`${OPENAI_BASE}/models`, {
+      headers,
+      signal: controller.signal,
+    });
+    if (!res.ok) return { models: FALLBACK_MODELS, manifest: null };
+    const data = await res.json();
+    const list = Array.isArray(data?.data) && data.data.length > 0 ? data.data : FALLBACK_MODELS;
+    return { models: list, manifest: null };
+  } catch {
+    return { models: FALLBACK_MODELS, manifest: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildOpenCodeSnippet(models, manifest = null) {
+  if (manifest?.clients?.snippets?.opencode?.config_json) {
+    return JSON.stringify(manifest.clients.snippets.opencode.config_json, null, 2);
+  }
+  const concrete = models.filter(
+    (m) => !m.is_router && !String(m.id).startsWith('bf16/auto')
+  );
   const modelsObj = {};
   for (const m of concrete) {
     modelsObj[m.id] = {
@@ -132,8 +218,13 @@ function buildOpenCodeSnippet(models) {
   );
 }
 
-function buildZedSnippet(models) {
-  const concrete = models.filter((m) => !String(m.id).startsWith('bf16/auto'));
+function buildZedSnippet(models, manifest = null) {
+  if (manifest?.clients?.snippets?.zed?.settings_json) {
+    return JSON.stringify(manifest.clients.snippets.zed.settings_json, null, 2);
+  }
+  const concrete = models.filter(
+    (m) => !m.is_router && !String(m.id).startsWith('bf16/auto')
+  );
   return JSON.stringify(
     {
       language_models: {
@@ -160,54 +251,124 @@ function buildZedSnippet(models) {
   );
 }
 
-function buildTargets(models) {
-  return {
+function buildWorkBuddySnippet(models, defaultModel, manifest = null) {
+  const wb = manifest?.clients?.snippets?.workbuddy;
+  if (wb?.models_json) {
+    return JSON.stringify(wb.models_json, null, 2);
+  }
+  const flagship =
+    models.find((m) => m.id === defaultModel) ||
+    models.find((m) => !m.is_router) ||
+    FALLBACK_MODELS[0];
+  return JSON.stringify(
+    [
+      {
+        id: flagship.id,
+        name: flagship.name || flagship.id,
+        vendor: 'Custom',
+        url: OPENAI_BASE,
+        apiKey: '$BF16_API_KEY',
+        maxInputTokens: Math.min(262144, flagship.context_length || 1048576),
+        maxOutputTokens: Math.min(8192, flagship.max_output_tokens || 131072),
+        supportsToolCall: Boolean(flagship.supports_tools ?? true),
+        supportsImages: false,
+        supportsReasoning: Boolean(flagship.supports_reasoning ?? true),
+        reasoning: {
+          defaultEffort: 'medium',
+          supportedEfforts: ['low', 'medium', 'high'],
+        },
+        useCustomProtocol: false,
+      },
+    ],
+    null,
+    2
+  );
+}
+
+export function buildTargets(models, manifest = null) {
+  const defaultModel = manifest?.defaults?.flagship || DEFAULT_MODEL;
+  const codingModel = manifest?.defaults?.coding || defaultModel;
+  const fastModel = manifest?.defaults?.fast || defaultModel;
+  const anthropicBase = manifest?.endpoints?.anthropic_base_url || API_ORIGIN;
+  const openaiBase = manifest?.endpoints?.openai_base_url || OPENAI_BASE;
+  const docsBase =
+    manifest?.endpoints?.docs_clients_url || 'https://bf16.ai/docs/clients';
+
+  const targets = {
     'claude-code': {
       title: 'Claude Code (Native Anthropic /v1/messages, no /v1 suffix)',
-      snippet: `export BF16_API_KEY="sk-bf16-v1-..."
+      snippet: manifest?.clients?.snippets?.['claude-code']?.command
+        ? `export BF16_API_KEY="sk-bf16-v1-..."\n${manifest.clients.snippets['claude-code'].command}\n\n# Tip: zero-config launcher with auto login -> npx bf16ai claude`
+        : `export BF16_API_KEY="sk-bf16-v1-..."
 env -u ANTHROPIC_API_KEY \\
-  ANTHROPIC_BASE_URL="${API_ORIGIN}" \\
+  ANTHROPIC_BASE_URL="${anthropicBase}" \\
   ANTHROPIC_AUTH_TOKEN="$BF16_API_KEY" \\
-  ANTHROPIC_DEFAULT_HAIKU_MODEL="${DEFAULT_MODEL}[1m]" \\
-  CLAUDE_CODE_SUBAGENT_MODEL="${DEFAULT_MODEL}[1m]" \\
+  ANTHROPIC_DEFAULT_HAIKU_MODEL="${fastModel}[1m]" \\
+  CLAUDE_CODE_SUBAGENT_MODEL="${fastModel}[1m]" \\
   ENABLE_TOOL_SEARCH=false \\
-  claude --model "${DEFAULT_MODEL}[1m]"
+  claude --model "${codingModel}[1m]"
 
 # Tip: zero-config launcher with auto login -> npx bf16ai claude`,
     },
     opencode: {
       title: 'OpenCode (~/.config/opencode/opencode.json)',
-      snippet: buildOpenCodeSnippet(models),
+      snippet: buildOpenCodeSnippet(models, manifest),
     },
     goose: {
       title: 'Goose CLI & Desktop (OPENAI_HOST without /v1)',
-      snippet: `export BF16_API_KEY="sk-bf16-v1-..."
+      snippet: manifest?.clients?.snippets?.goose?.command
+        ? `export BF16_API_KEY="sk-bf16-v1-..."\n${manifest.clients.snippets.goose.command}`
+        : `export BF16_API_KEY="sk-bf16-v1-..."
 GOOSE_PROVIDER=openai \\
-OPENAI_HOST="${API_ORIGIN}" \\
+OPENAI_HOST="${anthropicBase}" \\
 OPENAI_API_KEY="$BF16_API_KEY" \\
-GOOSE_MODEL="${DEFAULT_MODEL}" \\
+GOOSE_MODEL="${defaultModel}" \\
 goose session`,
     },
     codex: {
       title: 'OpenAI Codex CLI (Native /v1/responses)',
-      snippet: `export BF16_API_KEY="sk-bf16-v1-..."
-codex -c 'model_providers.bf16={name="bf16",base_url="${OPENAI_BASE}",env_key="BF16_API_KEY",wire_api="responses"}' \\
+      snippet: manifest?.clients?.snippets?.codex?.config_toml
+        ? manifest.clients.snippets.codex.config_toml
+        : `export BF16_API_KEY="sk-bf16-v1-..."
+codex -c 'model_providers.bf16={name="bf16",base_url="${openaiBase}",env_key="BF16_API_KEY",wire_api="responses"}' \\
   -c model_provider=bf16 \\
-  -c model="${DEFAULT_MODEL}"`,
+  -c model="${defaultModel}"`,
     },
     zed: {
       title: 'Zed IDE (~/.config/zed/settings.json)',
-      snippet: buildZedSnippet(models),
+      snippet: buildZedSnippet(models, manifest),
+    },
+    workbuddy: {
+      title: 'WorkBuddy (~/.workbuddy/models.json · useCustomProtocol: false)',
+      snippet: buildWorkBuddySnippet(models, defaultModel, manifest),
     },
     'qwen-code': {
       title: 'Qwen Code Terminal CLI',
       snippet: `export BF16_API_KEY="sk-bf16-v1-..."
-OPENAI_BASE_URL="${OPENAI_BASE}" \\
+OPENAI_BASE_URL="${openaiBase}" \\
 OPENAI_API_KEY="$BF16_API_KEY" \\
-OPENAI_MODEL="${DEFAULT_MODEL}" \\
+OPENAI_MODEL="${defaultModel}" \\
 qwen`,
     },
   };
+
+  // Dynamically register ANY additional client snippets from `/v1/cli-manifest.json`
+  const snippets = manifest?.clients?.snippets || {};
+  for (const [slug, sn] of Object.entries(snippets)) {
+    if (targets[slug]) continue;
+    const body =
+      typeof sn.command === 'string'
+        ? sn.command
+        : sn.config_json
+          ? JSON.stringify(sn.config_json, null, 2)
+          : JSON.stringify(sn, null, 2);
+    targets[slug] = {
+      title: `${slug} (${sn.protocol || 'openai-completions'} · ${docsBase}/${slug})`,
+      snippet: body,
+    };
+  }
+
+  return targets;
 }
 
 async function checkKey(apiKey) {
@@ -221,35 +382,69 @@ async function checkKey(apiKey) {
   return (data.data || []).map((m) => m.id);
 }
 
-const args = process.argv.slice(2);
-const target = args.find((a) => !a.startsWith('-'));
-const shouldVerify = args.includes('--verify');
+async function main() {
+  const args = process.argv.slice(2);
+  const target = args.find((a) => !a.startsWith('-'));
+  const shouldVerify = args.includes('--verify');
 
-if (shouldVerify) {
-  const key = process.env.BF16_API_KEY;
-  if (!key) {
-    console.error('Set BF16_API_KEY before running --verify.');
-    process.exit(1);
+  if (shouldVerify) {
+    const key = process.env.BF16_API_KEY;
+    if (!key) {
+      console.error('Set BF16_API_KEY before running --verify.');
+      process.exit(1);
+    }
+    const models = await checkKey(key);
+    console.log(
+      `[bf16] Key valid! Active models (${models.length}):`,
+      models.join(', ')
+    );
+    process.exit(0);
   }
-  const models = await checkKey(key);
-  console.log(`[bf16] Key valid! Active models (${models.length}):`, models.join(', '));
-  process.exit(0);
+
+  const { models: liveModels, manifest } = await fetchCatalog(
+    process.env.BF16_API_KEY || null
+  );
+  const targets = buildTargets(liveModels, manifest);
+  const totalClients =
+    manifest?.clients?.total_count || DEFAULT_CLIENT_COUNT;
+  const docsUrl =
+    manifest?.endpoints?.docs_clients_url || 'https://bf16.ai/docs/clients';
+
+  if (!target || !targets[target]) {
+    console.log(
+      'bf16-setup — One-command configs for 1M-context uncensored coding agents\n'
+    );
+    console.log(
+      'Tip: for zero-touch interactive launching, login & backups, use `npx bf16ai`.\n'
+    );
+    console.log('Usage:');
+    console.log('  npx bf16-setup <client>');
+    console.log('  BF16_API_KEY=sk-bf16-v1-... npx bf16-setup --verify\n');
+    console.log('Available clients:', Object.keys(targets).join(', '));
+    console.log(`Full illustrated guides (${totalClients} clients): ${docsUrl}`);
+    process.exit(0);
+  }
+
+  const item = targets[target];
+  console.log(`# ${item.title}\n`);
+  console.log(item.snippet);
 }
 
-const liveModels = (await fetchCatalog(process.env.BF16_API_KEY || null)) || FALLBACK_MODELS;
-const targets = buildTargets(liveModels);
-
-if (!target || !targets[target]) {
-  console.log('bf16-setup — One-command configs for 1M-context uncensored coding agents\n');
-  console.log('Tip: for zero-touch interactive launching, login & backups, use `npx bf16ai`.\n');
-  console.log('Usage:');
-  console.log('  npx bf16-setup <client>');
-  console.log('  BF16_API_KEY=sk-bf16-v1-... npx bf16-setup --verify\n');
-  console.log('Available clients:', Object.keys(targets).join(', '));
-  console.log('Full illustrated guides (48 clients): https://bf16.ai/docs/clients');
-  process.exit(0);
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return false;
+  }
 }
 
-const item = targets[target];
-console.log(`# ${item.title}\n`);
-console.log(item.snippet);
+if (isDirectExecution()) {
+  main().catch((err) => {
+    console.error(err?.message || String(err));
+    process.exit(1);
+  });
+}
