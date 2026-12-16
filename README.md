@@ -28,8 +28,7 @@ Live catalog and real-time rates are always served at `GET https://api.bf16.ai/v
 | Model ID | Input | Cached Input | Output | Context / Max Out |
 | --- | ---: | ---: | ---: | --- |
 | `deepseek/deepseek-v4.1-flash-uncensored` (1214) | `$0.24` | `$0.045` | `$0.90` | 1M / 131K |
-| `deepseek/deepseek-v4.1-flash-uncensored-fast` | `$0.28` | `$0.055` | `$1.12` | 1M / 131K |
-| `bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw` | `$0.2548` | `$0.0441` | `$0.98` | 1M / 65K |
+| `deepseek/deepseek-v4.1-flash-uncensored-fast` (1214 Fast, ~200+ tok/s) | `$0.28` | `$0.055` | `$1.12` | 1M / 131K |
 | `qwen/qwen4-35b-a3b-uncensored` | `$0.058` | `$0.02` | `$0.34` | 1M / 131K |
 | `zai-org/glm-5.3-flash-uncensored` | `$0.30` | `$0.065` | `$1.12` | 1M / 131K |
 | `zai-org/glm-5.3-uncensored` | `$1.35` | `$0.25` | `$4.20` | 1M / 131K |
