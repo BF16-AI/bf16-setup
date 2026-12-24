@@ -58,6 +58,15 @@ export const FALLBACK_MODELS = [
     supports_tools: true,
   },
   {
+    id: 'zai-org/glm-5.4-uncensored',
+    name: 'GLM-5.4 (Uncensored)',
+    context_length: 1048576,
+    max_output_tokens: 131072,
+    supports_vision: true,
+    supports_reasoning: true,
+    supports_tools: true,
+  },
+  {
     id: 'moonshotai/kimi-k3.1-pro-uncensored',
     name: 'Kimi K3.1 Pro (Uncensored)',
     context_length: 1048576,
