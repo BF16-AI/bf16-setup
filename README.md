@@ -32,6 +32,7 @@ Live catalog and real-time rates are always served at `GET https://api.bf16.ai/v
 | `qwen/qwen4-35b-a3b-uncensored` | `$0.058` | `$0.02` | `$0.34` | 1M / 131K |
 | `zai-org/glm-5.3-flash-uncensored` | `$0.30` | `$0.065` | `$1.12` | 1M / 131K |
 | `zai-org/glm-5.3-uncensored` | `$1.35` | `$0.25` | `$4.20` | 1M / 131K |
+| `zai-org/glm-5.4-uncensored` (slower output than GLM-5.3) | `$2.00` | `$0.28` | `$4.40` | 1M / 131K |
 | `moonshotai/kimi-k3.1-pro-uncensored` | `$1.95` | `$0.28` | `$6.90` | 1M / 131K |
 
 *\*DeepSeek V4.1 Flash 1214 base uncached rates (`$0.14/$0.55`) sit below DeepSeek Official Peak (`$0.30/$1.20`) and Off-Peak (`$0.15/$0.60`) uncached list rates 24/7; cached input (`$0.045/1M`) is priced separately — see [pricing disclosure](https://bf16.ai/pricing#pricing-footnote).*
