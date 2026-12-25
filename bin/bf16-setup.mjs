@@ -10,6 +10,10 @@ const MANIFEST_URL = `${OPENAI_BASE}/cli-manifest.json`;
 const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-uncensored';
 const DEFAULT_CLIENT_COUNT = 48;
 const MANIFEST_TTL_MS = 5 * 60 * 1000;
+// Output limit written into client configs. Models accept more (see
+// max_output_tokens), but clients send this value with every request and the
+// full amount is reserved from the balance until the reply ends.
+const CLIENT_OUTPUT_LIMIT = 32768;
 
 export const FALLBACK_MODELS = [
   {
@@ -173,6 +177,13 @@ export async function fetchCatalog(
   }
 }
 
+function clientOutputLimit(model) {
+  return Math.min(
+    model.max_output_tokens || CLIENT_OUTPUT_LIMIT,
+    CLIENT_OUTPUT_LIMIT
+  );
+}
+
 function buildOpenCodeSnippet(models, manifest = null) {
   if (manifest?.clients?.snippets?.opencode?.config_json) {
     return JSON.stringify(manifest.clients.snippets.opencode.config_json, null, 2);
@@ -194,7 +205,7 @@ function buildOpenCodeSnippet(models, manifest = null) {
       },
       limit: {
         context: m.context_length || m.context_window || 1048576,
-        output: m.max_output_tokens || 131072,
+        output: clientOutputLimit(m),
       },
     };
   }
@@ -235,7 +246,7 @@ function buildZedSnippet(models, manifest = null) {
               name: m.id,
               display_name: m.name || m.id,
               max_tokens: m.context_length || m.context_window || 1048576,
-              max_output_tokens: m.max_output_tokens || 131072,
+              max_output_tokens: clientOutputLimit(m),
               capabilities: {
                 tools: Boolean(m.supports_tools ?? true),
                 images: Boolean(m.supports_vision),

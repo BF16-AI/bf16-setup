@@ -43,4 +43,4 @@ Smart routers: `bf16/auto`, `bf16/auto:fast`, `bf16/auto:coding`, `bf16/auto:rea
 
 - Full Illustrated Guides (48 clients): [https://bf16.ai/docs/clients](https://bf16.ai/docs/clients)
 - Official Full CLI: [`npx bf16ai`](https://www.npmjs.com/package/bf16ai)
-- API Keys ($0.20 starter credit): [https://bf16.ai/dashboard/keys](https://bf16.ai/dashboard/keys)
+- API Keys ($0.20 in trial credit for eligible new accounts): [https://bf16.ai/dashboard/keys](https://bf16.ai/dashboard/keys)
