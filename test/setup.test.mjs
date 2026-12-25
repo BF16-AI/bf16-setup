@@ -86,7 +86,7 @@ test('hydrates synthetic future model and future client slug from mocked /v1/cli
   assert.equal(wb[0].useCustomProtocol, false);
 
   const oc = JSON.parse(targets.opencode.snippet);
-  assert.equal(oc.provider.bf16.models['acme/future-v9-uncensored'].limit.output, 262144);
+  assert.equal(oc.provider.bf16.models['acme/future-v9-uncensored'].limit.output, 32768);
   clearCliManifestCache();
 });
 
@@ -102,5 +102,36 @@ test('falls back silently to bundled models when offline', async () => {
   const targets = buildTargets(models, null);
   assert.ok(targets.workbuddy);
   assert.ok(targets.opencode);
+  const oc = JSON.parse(targets.opencode.snippet);
+  const zed = JSON.parse(targets.zed.snippet);
+  for (const m of FALLBACK_MODELS) {
+    assert.equal(m.max_output_tokens, 131072);
+    assert.equal(oc.provider.bf16.models[m.id].limit.output, 32768);
+  }
+  for (const m of zed.language_models.openai_compatible.bf16.available_models) {
+    assert.equal(m.max_output_tokens, 32768);
+  }
   clearCliManifestCache();
+});
+
+test('keeps a lower model maximum and leaves ready-made manifest snippets untouched', () => {
+  const small = { id: 'example/small', max_output_tokens: 8192 };
+  const offline = buildTargets([small], null);
+  assert.equal(
+    JSON.parse(offline.opencode.snippet).provider.bf16.models[small.id].limit.output,
+    8192
+  );
+  assert.equal(
+    JSON.parse(offline.zed.snippet).language_models.openai_compatible.bf16
+      .available_models[0].max_output_tokens,
+    8192
+  );
+
+  const config_json = { limit: { output: 65536 } };
+  const settings_json = { max_output_tokens: 65536 };
+  const live = buildTargets([small], {
+    clients: { snippets: { opencode: { config_json }, zed: { settings_json } } },
+  });
+  assert.deepEqual(JSON.parse(live.opencode.snippet), config_json);
+  assert.deepEqual(JSON.parse(live.zed.snippet), settings_json);
 });
