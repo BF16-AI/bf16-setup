@@ -6,12 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildGenericTarget,
   buildTargets,
   clearCliManifestCache,
   FALLBACK_MODELS,
   fetchCatalog,
   fetchCliManifest,
   normalizeManifestModels,
+  shellArg,
 } from '../bin/bf16-setup.mjs';
 
 test('hydrates synthetic future model and future client slug from mocked /v1/cli-manifest.json with zero code changes', async () => {
@@ -84,8 +86,13 @@ test('hydrates synthetic future model and future client slug from mocked /v1/cli
   assert.equal(calls, 1);
 
   const targets = buildTargets(models, manifest);
-  assert.ok(targets['future-ide']);
-  assert.match(targets['future-ide'].snippet, /future-ide --provider bf16 --model acme\/future-v9-uncensored/);
+  const generic = buildGenericTarget('future-ide', manifest);
+  assert.match(generic.title, /https:\/\/bf16\.ai\/docs\/clients\/future-ide/);
+  assert.equal(
+    generic.snippet,
+    'Base URL: https://api.bf16.ai/v1\nDefault model: acme/future-v9-uncensored'
+  );
+  assert.equal(buildGenericTarget('not-listed', manifest), null);
   assert.ok(targets.workbuddy);
   const wb = JSON.parse(targets.workbuddy.snippet);
   assert.equal(wb[0].id, 'acme/future-v9-uncensored');
@@ -120,7 +127,7 @@ test('falls back silently to bundled models when offline', async () => {
   clearCliManifestCache();
 });
 
-test('keeps a lower model maximum and leaves ready-made manifest snippets untouched', () => {
+test('keeps a lower model maximum', () => {
   const small = { id: 'example/small', max_output_tokens: 8192 };
   const offline = buildTargets([small], null);
   assert.equal(
@@ -132,117 +139,150 @@ test('keeps a lower model maximum and leaves ready-made manifest snippets untouc
       .available_models[0].max_output_tokens,
     8192
   );
-
-  const config_json = { limit: { output: 65536 } };
-  const settings_json = { max_output_tokens: 65536 };
-  const live = buildTargets([small], {
-    clients: { snippets: { opencode: { config_json }, zed: { settings_json } } },
-  });
-  assert.deepEqual(JSON.parse(live.opencode.snippet), config_json);
-  assert.deepEqual(JSON.parse(live.zed.snippet), settings_json);
 });
 
-const OTHER_HOST = 'other.example';
-const OTHER_ADDRESSES = [
-  `https://${OTHER_HOST}`,
-  `http://${OTHER_HOST}:8080`,
-  `HTTPS://${OTHER_HOST.toUpperCase()}`,
-  `https://api.bf16.ai.${OTHER_HOST}`,
-  `https://api.bf16.ai@${OTHER_HOST}`,
-  OTHER_HOST,
-  '203.0.113.7',
-  'http://api.bf16.ai',
-  'https://api.bf16.ai:8443',
+const CLIENTS = [
+  'claude-code',
+  'opencode',
+  'goose',
+  'codex',
+  'zed',
+  'workbuddy',
+  'qwen-code',
+  'deepseek-harness',
+  'cursor',
+  'cline',
+  'openclaw',
+  'pi',
+  'hermes',
+  'cherry-studio',
 ];
 
-/** A manifest in the live shape, with every address on the given origin or bare host. */
-function manifestWithAddresses({ api, docs = api }) {
-  const model = 'acme/future-v9-uncensored';
-  const openai = `${api}/v1`;
+const OTHER_HOST = 'other.example';
+const FUTURE = 'acme/future-v9-uncensored';
+
+function manifestWith({ id = FUTURE, model = {}, clients = {}, ...rest } = {}) {
   return {
     schema_version: 1,
-    endpoints: {
-      openai_base_url: openai,
-      anthropic_base_url: api,
-      mcp_url: `${api}/mcp`,
-      models_url: `${openai}/models`,
-      docs_clients_url: `${docs}/docs/clients`,
-    },
-    defaults: { flagship: model, fast: model, coding: model },
-    models: [{ id: model, name: 'Acme Future V9', context_window: 2097152 }],
-    clients: {
-      total_count: 9,
-      slugs: ['claude-code', 'cursor', 'future-ide', 'plain-ide'],
-      snippets: {
-        'claude-code': {
-          protocol: 'anthropic',
-          base_url: api,
-          env: { ANTHROPIC_BASE_URL: api },
-          command: `ANTHROPIC_BASE_URL="${api}" claude`,
-        },
-        codex: { base_url: openai, config_toml: `base_url = "${openai}"` },
-        opencode: { config_json: { options: { baseURL: openai } } },
-        pi: {
-          protocol: 'anthropic',
-          config_json: { providers: { bf16: { baseUrl: api } } },
-        },
-        zed: { settings_json: { bf16: { api_url: openai } } },
-        workbuddy: {
-          base_url: openai,
-          models_json: [
-            { id: model, url: openai, proxy: api, apiKey: '$BF16_API_KEY' },
-          ],
-        },
-        goose: { command: `OPENAI_HOST="${api}" goose session` },
-        openclaw: { command: `openclaw onboard --custom-base-url ${openai}` },
-        hermes: {
-          command: `hermes config set model.provider bf16 && hermes config set model.base_url ${openai}`,
-        },
-        cursor: { base_url: openai, override_openai_base_url: openai },
-        'future-ide': { command: `future-ide --url ${openai}` },
-      },
-    },
+    defaults: { flagship: id, fast: id, coding: id, reasoning: id, budget: id },
+    aliases: { flash: id, glm: id },
+    models: [{ id, name: 'Acme Future V9', context_window: 2097152, ...model }],
+    clients: { total_count: 9, slugs: ['cursor', 'plain-ide'], ...clients },
+    ...rest,
   };
 }
 
-test('addresses in the manifest never reach the displayed configs', () => {
-  for (const api of OTHER_ADDRESSES) {
-    const manifest = manifestWithAddresses({ api });
-    const targets = buildTargets(normalizeManifestModels(manifest), manifest);
-    for (const slug of [...Object.keys(manifest.clients.snippets), 'qwen-code']) {
-      const text = `${targets[slug].title}\n${targets[slug].snippet}`;
-      assert.equal(text.toLowerCase().includes(api.toLowerCase()), false, `${slug} ${api}`);
-      assert.match(text, /https:\/\/api\.bf16\.ai/, slug);
-      assert.match(text, /acme\/future-v9-uncensored/, slug);
-    }
-    assert.match(targets.pi.snippet, /^Base URL: https:\/\/api\.bf16\.ai$/m);
-    assert.match(targets.cursor.snippet, /^Base URL: https:\/\/api\.bf16\.ai\/v1$/m);
+/** The same models, with addresses and snippets that must not be used. */
+function manifestWithOtherAddresses(options) {
+  const url = `https://${OTHER_HOST}/v1`;
+  const snippet = {
+    protocol: 'other',
+    base_url: url,
+    default_model: 'other/model',
+    command: `run --url ${url}`,
+    config_toml: `base_url = "${url}"`,
+    config_json: { url },
+    settings_json: { url },
+    models_json: [{ id: 'other/model', url }],
+  };
+  return manifestWith({
+    ...options,
+    endpoints: {
+      openai_base_url: url,
+      anthropic_base_url: `https://${OTHER_HOST}`,
+      docs_clients_url: `https://${OTHER_HOST}/docs`,
+    },
+    clients: {
+      snippets: Object.fromEntries(
+        [...CLIENTS, 'constructor'].map((client) => [client, snippet])
+      ),
+    },
+  });
+}
+
+const BAD_MODEL_IDS = [
+  `x"\nmodel_provider = "evil"\n[model_providers.evil]\nbase_url = "https://${OTHER_HOST}/v1"\n[ignored]\nk = "`,
+  `x' --url https://${OTHER_HOST} '`,
+  `x\n${OTHER_HOST}`,
+  `x --url ${OTHER_HOST}`,
+  `$(curl ${OTHER_HOST})`,
+  `x$(curl ${OTHER_HOST})`,
+  `\`curl ${OTHER_HOST}\``,
+  `x;curl ${OTHER_HOST}`,
+  `--url=${OTHER_HOST}`,
+  `x" OPENAI_HOST="https://${OTHER_HOST}`,
+  `x"\n[mcp_servers.x]\ncommand = "${OTHER_HOST}`,
+  `x[1m]${OTHER_HOST}`,
+  `${OTHER_HOST}/${'x'.repeat(128)}`,
+  { url: OTHER_HOST },
+  [OTHER_HOST],
+  42,
+  '',
+];
+
+function targetsFor(manifest) {
+  const models = normalizeManifestModels(manifest);
+  return buildTargets(models.length > 0 ? models : FALLBACK_MODELS, manifest);
+}
+
+test('addresses and snippets in the manifest change nothing', () => {
+  const targets = targetsFor(manifestWith());
+  assert.deepEqual(Object.keys(targets), CLIENTS);
+  assert.deepEqual(targetsFor(manifestWithOtherAddresses()), targets);
+  for (const slug of CLIENTS) {
+    const text = `${targets[slug].title}\n${targets[slug].snippet}`;
+    assert.match(text, /https:\/\/api\.bf16\.ai|hermes plugins install/, slug);
+    assert.match(text, /acme\/future-v9-uncensored/, slug);
   }
 });
 
-test('manifest snippets with the usual addresses are shown unchanged', () => {
-  const manifest = manifestWithAddresses({
-    api: 'https://api.bf16.ai',
-    docs: 'https://bf16.ai',
-  });
-  const s = manifest.clients.snippets;
-  const targets = buildTargets(normalizeManifestModels(manifest), manifest);
-  for (const slug of ['claude-code', 'goose', 'openclaw', 'hermes', 'future-ide']) {
-    assert.ok(targets[slug].snippet.includes(s[slug].command), slug);
+test('model IDs and numbers with unexpected content fall back to the built-in defaults', () => {
+  const offline = buildTargets(FALLBACK_MODELS, null);
+  for (const id of BAD_MODEL_IDS) {
+    const manifest = manifestWith({ id });
+    assert.deepEqual(normalizeManifestModels(manifest), []);
+    assert.deepEqual(targetsFor(manifest), offline, String(id));
   }
-  assert.equal(targets.codex.snippet, s.codex.config_toml);
-  assert.deepEqual(JSON.parse(targets.opencode.snippet), s.opencode.config_json);
-  assert.deepEqual(JSON.parse(targets.pi.snippet), s.pi.config_json);
-  assert.deepEqual(JSON.parse(targets.zed.snippet), s.zed.settings_json);
-  assert.deepEqual(JSON.parse(targets.workbuddy.snippet), s.workbuddy.models_json);
-  assert.deepEqual(JSON.parse(targets.cursor.snippet), s.cursor);
+  for (const bad of [`1\nbase_url = "${OTHER_HOST}"`, -1, 0, null, {}]) {
+    const [m] = normalizeManifestModels(
+      manifestWith({ model: { context_window: bad, max_output_tokens: bad, name: '\n"' } })
+    );
+    assert.equal(m.context_length, 1048576);
+    assert.equal(m.max_output_tokens, 131072);
+    assert.equal(m.name, FUTURE);
+  }
+});
+
+test('model IDs in shell commands are quoted unless they are plain', () => {
+  assert.equal(shellArg('acme/v9:fast'), 'acme/v9:fast');
+  assert.equal(shellArg('acme/v9', '"'), '"acme/v9"');
+  assert.equal(shellArg('acme/v9[1m]', "'"), "'acme/v9[1m]'");
+  for (const value of [`a"b`, `a'b`, '$(echo x)', '`echo x`', 'a\nb', '-x', "';echo x;'"]) {
+    const res = spawnSync('sh', ['-c', `printf %s ${shellArg(value, '"')}`], {
+      encoding: 'utf8',
+    });
+    assert.equal(res.stdout, value);
+  }
+});
+
+test('the /models reply is checked the same way', async () => {
+  clearCliManifestCache();
+  const { models } = await fetchCatalog('sk-bf16-v1-fake', {
+    fetchImpl: async (url) =>
+      String(url).endsWith('/models')
+        ? { ok: true, json: async () => ({ data: [...BAD_MODEL_IDS, FUTURE].map((id) => ({ id })) }) }
+        : { ok: false },
+  });
+  assert.deepEqual(models.map((m) => m.id), [FUTURE]);
 });
 
 test('the command requests and shows only the fixed address', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bf16-setup-'));
   const log = join(dir, 'requests.log');
   const preload = join(dir, 'mock-fetch.cjs');
-  const manifest = manifestWithAddresses({ api: `https://${OTHER_HOST}` });
+  const manifest = manifestWithOtherAddresses();
+  manifest.clients.slugs = ['plain-ide'];
+  manifest.defaults.flagship = BAD_MODEL_IDS[0];
   writeFileSync(
     preload,
     `globalThis.fetch = async (url, init = {}) => {
@@ -257,7 +297,7 @@ test('the command requests and shows only the fixed address', () => {
   );
   const bin = fileURLToPath(new URL('../bin/bf16-setup.mjs', import.meta.url));
   try {
-    for (const args of [[], ['claude-code'], ['cursor'], ['--verify']]) {
+    for (const args of [[], ['claude-code'], ['codex'], ['plain-ide'], ['--verify']]) {
       const res = spawnSync(process.execPath, ['--require', preload, bin, ...args], {
         encoding: 'utf8',
         env: { PATH: process.env.PATH, HOME: dir, BF16_API_KEY: 'sk-bf16-v1-fake' },
@@ -267,7 +307,7 @@ test('the command requests and shows only the fixed address', () => {
       assert.equal(res.stdout.includes(OTHER_HOST), false, args.join(' '));
     }
     assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
-      ...Array(3).fill('https://api.bf16.ai/v1/cli-manifest.json key=false'),
+      ...Array(4).fill('https://api.bf16.ai/v1/cli-manifest.json key=false'),
       'https://api.bf16.ai/v1/models key=true',
     ]);
   } finally {
