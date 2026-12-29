@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 const API_ORIGIN = (
   process.env.BF16_API_ORIGIN || 'https://api.bf16.ai'
 ).replace(/\/+$/, '');
+const APP_ORIGIN = 'https://bf16.ai';
+const DOCS_CLIENTS_URL = `${APP_ORIGIN}/docs/clients`;
 const OPENAI_BASE = `${API_ORIGIN}/v1`;
 const MANIFEST_URL = `${OPENAI_BASE}/cli-manifest.json`;
 const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-uncensored';
@@ -184,9 +186,70 @@ function clientOutputLimit(model) {
   );
 }
 
-function buildOpenCodeSnippet(models, manifest = null) {
-  if (manifest?.clients?.snippets?.opencode?.config_json) {
-    return JSON.stringify(manifest.clients.snippets.opencode.config_json, null, 2);
+function parseUrl(text) {
+  try {
+    return new URL(text);
+  } catch {
+    return null;
+  }
+}
+
+const SNIPPET_URLS = [
+  API_ORIGIN,
+  APP_ORIGIN,
+  'https://opencode.ai', // "$schema" in the OpenCode config
+]
+  .map(parseUrl)
+  .filter((url) => url !== null);
+const SNIPPET_ORIGINS = new Set(SNIPPET_URLS.map((url) => url.origin));
+const SNIPPET_HOSTS = new Set([
+  'api.bf16.ai',
+  'bf16.ai',
+  ...SNIPPET_URLS.map((url) => url.hostname),
+]);
+
+// "config set model.provider" names a setting, not a host.
+const CONFIG_KEYS = /\bconfig set [\w.]+/g;
+
+function collectStrings(value) {
+  if (typeof value === 'string') return [value];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flat().flatMap(collectStrings);
+}
+
+/** Whether every address in a manifest snippet, with or without a scheme, is a known one. */
+function hasOnlyKnownAddresses(snippet) {
+  return collectStrings(snippet).every((text) => {
+    const urls = text.match(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()]*/gi) || [];
+    const hosts =
+      text.replace(CONFIG_KEYS, '').match(
+        /(?<![\w.-])(?:(?:[\w-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3})(?![\w-]|\.\w)/gi
+      ) || [];
+    return (
+      urls.every((u) => SNIPPET_ORIGINS.has(parseUrl(u)?.origin)) &&
+      hosts.every(
+        (h) =>
+          SNIPPET_HOSTS.has(h.toLowerCase()) || /\.(json|toml|ya?ml)$/i.test(h)
+      )
+    );
+  });
+}
+
+/**
+ * Client snippets from the manifest. A snippet that names any other address is
+ * left out, so callers use their built-in text with the fixed address.
+ */
+function getManifestSnippets(manifest) {
+  return Object.fromEntries(
+    Object.entries(manifest?.clients?.snippets || {}).filter(([, snippet]) =>
+      hasOnlyKnownAddresses(snippet)
+    )
+  );
+}
+
+function buildOpenCodeSnippet(models, snippets = {}) {
+  if (snippets.opencode?.config_json) {
+    return JSON.stringify(snippets.opencode.config_json, null, 2);
   }
   const concrete = models.filter(
     (m) => !m.is_router && !String(m.id).startsWith('bf16/auto')
@@ -229,9 +292,9 @@ function buildOpenCodeSnippet(models, manifest = null) {
   );
 }
 
-function buildZedSnippet(models, manifest = null) {
-  if (manifest?.clients?.snippets?.zed?.settings_json) {
-    return JSON.stringify(manifest.clients.snippets.zed.settings_json, null, 2);
+function buildZedSnippet(models, snippets = {}) {
+  if (snippets.zed?.settings_json) {
+    return JSON.stringify(snippets.zed.settings_json, null, 2);
   }
   const concrete = models.filter(
     (m) => !m.is_router && !String(m.id).startsWith('bf16/auto')
@@ -262,8 +325,8 @@ function buildZedSnippet(models, manifest = null) {
   );
 }
 
-function buildWorkBuddySnippet(models, defaultModel, manifest = null) {
-  const wb = manifest?.clients?.snippets?.workbuddy;
+function buildWorkBuddySnippet(models, defaultModel, snippets = {}) {
+  const wb = snippets.workbuddy;
   if (wb?.models_json) {
     return JSON.stringify(wb.models_json, null, 2);
   }
@@ -300,19 +363,16 @@ export function buildTargets(models, manifest = null) {
   const defaultModel = manifest?.defaults?.flagship || DEFAULT_MODEL;
   const codingModel = manifest?.defaults?.coding || defaultModel;
   const fastModel = manifest?.defaults?.fast || defaultModel;
-  const anthropicBase = manifest?.endpoints?.anthropic_base_url || API_ORIGIN;
-  const openaiBase = manifest?.endpoints?.openai_base_url || OPENAI_BASE;
-  const docsBase =
-    manifest?.endpoints?.docs_clients_url || 'https://bf16.ai/docs/clients';
+  const snippets = getManifestSnippets(manifest);
 
   const targets = {
     'claude-code': {
       title: 'Claude Code (Native Anthropic /v1/messages, no /v1 suffix)',
-      snippet: manifest?.clients?.snippets?.['claude-code']?.command
-        ? `export BF16_API_KEY="sk-bf16-v1-..."\n${manifest.clients.snippets['claude-code'].command}\n\n# Tip: zero-config launcher with auto login -> npx bf16ai claude`
+      snippet: snippets['claude-code']?.command
+        ? `export BF16_API_KEY="sk-bf16-v1-..."\n${snippets['claude-code'].command}\n\n# Tip: zero-config launcher with auto login -> npx bf16ai claude`
         : `export BF16_API_KEY="sk-bf16-v1-..."
 env -u ANTHROPIC_API_KEY \\
-  ANTHROPIC_BASE_URL="${anthropicBase}" \\
+  ANTHROPIC_BASE_URL="${API_ORIGIN}" \\
   ANTHROPIC_AUTH_TOKEN="$BF16_API_KEY" \\
   ANTHROPIC_DEFAULT_HAIKU_MODEL="${fastModel}[1m]" \\
   CLAUDE_CODE_SUBAGENT_MODEL="${fastModel}[1m]" \\
@@ -323,40 +383,40 @@ env -u ANTHROPIC_API_KEY \\
     },
     opencode: {
       title: 'OpenCode (~/.config/opencode/opencode.json)',
-      snippet: buildOpenCodeSnippet(models, manifest),
+      snippet: buildOpenCodeSnippet(models, snippets),
     },
     goose: {
       title: 'Goose CLI & Desktop (OPENAI_HOST without /v1)',
-      snippet: manifest?.clients?.snippets?.goose?.command
-        ? `export BF16_API_KEY="sk-bf16-v1-..."\n${manifest.clients.snippets.goose.command}`
+      snippet: snippets.goose?.command
+        ? `export BF16_API_KEY="sk-bf16-v1-..."\n${snippets.goose.command}`
         : `export BF16_API_KEY="sk-bf16-v1-..."
 GOOSE_PROVIDER=openai \\
-OPENAI_HOST="${anthropicBase}" \\
+OPENAI_HOST="${API_ORIGIN}" \\
 OPENAI_API_KEY="$BF16_API_KEY" \\
 GOOSE_MODEL="${defaultModel}" \\
 goose session`,
     },
     codex: {
       title: 'OpenAI Codex CLI (Native /v1/responses)',
-      snippet: manifest?.clients?.snippets?.codex?.config_toml
-        ? manifest.clients.snippets.codex.config_toml
+      snippet: snippets.codex?.config_toml
+        ? snippets.codex.config_toml
         : `export BF16_API_KEY="sk-bf16-v1-..."
-codex -c 'model_providers.bf16={name="bf16",base_url="${openaiBase}",env_key="BF16_API_KEY",wire_api="responses"}' \\
+codex -c 'model_providers.bf16={name="bf16",base_url="${OPENAI_BASE}",env_key="BF16_API_KEY",wire_api="responses"}' \\
   -c model_provider=bf16 \\
   -c model="${defaultModel}"`,
     },
     zed: {
       title: 'Zed IDE (~/.config/zed/settings.json)',
-      snippet: buildZedSnippet(models, manifest),
+      snippet: buildZedSnippet(models, snippets),
     },
     workbuddy: {
       title: 'WorkBuddy (~/.workbuddy/models.json · useCustomProtocol: false)',
-      snippet: buildWorkBuddySnippet(models, defaultModel, manifest),
+      snippet: buildWorkBuddySnippet(models, defaultModel, snippets),
     },
     'qwen-code': {
       title: 'Qwen Code Terminal CLI',
       snippet: `export BF16_API_KEY="sk-bf16-v1-..."
-OPENAI_BASE_URL="${openaiBase}" \\
+OPENAI_BASE_URL="${OPENAI_BASE}" \\
 OPENAI_API_KEY="$BF16_API_KEY" \\
 OPENAI_MODEL="${defaultModel}" \\
 qwen`,
@@ -364,9 +424,17 @@ qwen`,
   };
 
   // Dynamically register ANY additional client snippets from `/v1/cli-manifest.json`
-  const snippets = manifest?.clients?.snippets || {};
-  for (const [slug, sn] of Object.entries(snippets)) {
+  for (const [slug, raw] of Object.entries(manifest?.clients?.snippets || {})) {
     if (targets[slug]) continue;
+    const sn = snippets[slug];
+    if (!sn) {
+      const isAnthropic = raw?.protocol === 'anthropic';
+      targets[slug] = {
+        title: `${slug} (${isAnthropic ? 'anthropic' : 'openai-completions'} · ${DOCS_CLIENTS_URL}/${slug})`,
+        snippet: `Base URL: ${isAnthropic ? API_ORIGIN : OPENAI_BASE}\nDefault model: ${defaultModel}`,
+      };
+      continue;
+    }
     const body =
       typeof sn.command === 'string'
         ? sn.command
@@ -374,7 +442,7 @@ qwen`,
           ? JSON.stringify(sn.config_json, null, 2)
           : JSON.stringify(sn, null, 2);
     targets[slug] = {
-      title: `${slug} (${sn.protocol || 'openai-completions'} · ${docsBase}/${slug})`,
+      title: `${slug} (${sn.protocol || 'openai-completions'} · ${DOCS_CLIENTS_URL}/${slug})`,
       snippet: body,
     };
   }
@@ -418,8 +486,6 @@ async function main() {
   const targets = buildTargets(liveModels, manifest);
   const totalClients =
     manifest?.clients?.total_count || DEFAULT_CLIENT_COUNT;
-  const docsUrl =
-    manifest?.endpoints?.docs_clients_url || 'https://bf16.ai/docs/clients';
 
   if (!target || !targets[target]) {
     console.log(
@@ -432,7 +498,7 @@ async function main() {
     console.log('  npx bf16-setup <client>');
     console.log('  BF16_API_KEY=sk-bf16-v1-... npx bf16-setup --verify\n');
     console.log('Available clients:', Object.keys(targets).join(', '));
-    console.log(`Full illustrated guides (${totalClients} clients): ${docsUrl}`);
+    console.log(`Full illustrated guides (${totalClients} clients): ${DOCS_CLIENTS_URL}`);
     process.exit(0);
   }
 
