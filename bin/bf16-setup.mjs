@@ -11,6 +11,8 @@ const OPENAI_BASE = `${API_ORIGIN}/v1`;
 const MANIFEST_URL = `${OPENAI_BASE}/cli-manifest.json`;
 const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-uncensored';
 const DEFAULT_CLIENT_COUNT = 48;
+// Clients without a template that use the Anthropic address, not the OpenAI one.
+const ANTHROPIC_CLIENTS = ['t3-code'];
 const MANIFEST_TTL_MS = 5 * 60 * 1000;
 // Output limit written into client configs. Models accept more (see
 // max_output_tokens), but clients send this value with every request and the
@@ -130,6 +132,7 @@ export async function fetchCliManifest({
 }
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+/&-]{0,127}$/;
 
 /** Model IDs end up in config files and shell commands, so odd ones are dropped. */
 function isModelId(value) {
@@ -137,9 +140,7 @@ function isModelId(value) {
 }
 
 function modelNameOr(value, fallback) {
-  if (typeof value !== 'string') return fallback;
-  // No control or invisible characters, and no quotes.
-  return value.replace(/[\p{C}\p{Zl}\p{Zp}"'`]/gu, '').trim().slice(0, 128) || fallback;
+  return typeof value === 'string' && MODEL_NAME.test(value) ? value : fallback;
 }
 
 /** A model ID for a shell command: as is if it is plain, else in single quotes. */
@@ -507,9 +508,10 @@ qwen`,
 /** For a client the manifest lists but this version has no template for. */
 export function buildGenericTarget(slug, manifest) {
   if (!manifest?.clients?.slugs?.includes?.(slug)) return null;
+  const isAnthropic = ANTHROPIC_CLIENTS.includes(slug);
   return {
-    title: `${slug} (openai-completions · ${DOCS_CLIENTS_URL}/${slug})`,
-    snippet: `Base URL: ${OPENAI_BASE}\nDefault model: ${getManifestDefaults(manifest).flagship}`,
+    title: `${slug} (${isAnthropic ? 'anthropic' : 'openai-completions'} · ${DOCS_CLIENTS_URL}/${slug})`,
+    snippet: `Base URL: ${isAnthropic ? API_ORIGIN : OPENAI_BASE}\nDefault model: ${getManifestDefaults(manifest).flagship}`,
   };
 }
 
@@ -521,7 +523,7 @@ async function checkKey(apiKey) {
     throw new Error(`API check failed: HTTP ${res.status}`);
   }
   const data = await res.json();
-  return (data.data || []).map((m) => m.id);
+  return (data.data || []).map((m) => m?.id).filter(isModelId);
 }
 
 async function main() {
